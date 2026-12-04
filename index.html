@@ -123,6 +123,13 @@ p { margin: 0; }
 .pick__stage { position: relative; display: grid; place-items: center; }
 .pick__disc { width: min(64vh, 100%); aspect-ratio: 1; }
 .pick__obj { position: absolute; width: 74%; bottom: 8%; transition: opacity .3s ease; }
+.pick__3d { position: absolute; inset: -8% 0 0; cursor: grab; touch-action: pan-y; opacity: 0; transition: opacity .5s ease; }
+.pick__3d:active { cursor: grabbing; }
+.pick__3d canvas { display: block; width: 100%; height: 100%; }
+.pick__stage.is-3d .pick__3d { opacity: 1; }
+.pick__stage.is-3d .pick__obj { opacity: 0 !important; }
+.pick__hint { display: none; }
+.pick.has-3d .pick__hint { display: inline; }
 .pick__fact { margin-top: 28px; display: grid; gap: 18px; max-width: 34rem; }
 .pick__fact p { font-size: var(--step-body); }
 .pick__fact strong { font-weight: 500; }
@@ -362,12 +369,13 @@ select.field { appearance: none; }
       <div class="pick__fact" aria-live="polite">
         <p id="fact"><strong>Ceviz yemek masası.</strong> 180 × 90 cm, 6 kişilik. Koyu, damarlı; yıllar geçtikçe tonu yumuşar. Yaklaşık 5 haftada teslim.</p>
         <a class="btn" id="pick-wa" href="https://wa.me/905000000000">Bunu WhatsApp'tan sor</a>
-        <p class="pick__note">Çizim örnektir; gerçeğini showroom'da görebilirsiniz.</p>
+        <p class="pick__note">Görsel temsilidir; gerçeğini showroom'da görebilirsiniz.<span class="pick__hint"> Modeli sürükleyerek çevirebilirsiniz.</span></p>
       </div>
     </div>
     <div class="pick__stage">
       <svg class="pick__disc" id="disc" viewBox="0 0 400 400" role="img" aria-label="Seçilen ahşabın yirmi halkalı kesiti"></svg>
       <svg class="pick__obj" id="obj" viewBox="0 0 300 200" role="img" aria-label="Seçilen mobilyanın çizimi"></svg>
+      <div class="pick__3d" id="pick3d" aria-hidden="true"></div>
     </div>
   </section>
 
@@ -532,7 +540,10 @@ function render() {
   fact.innerHTML = `<strong>${w.name} ${p.name}.</strong> ${p.size} ${w.note} Yaklaşık ${p.weeks} haftada teslim.`;
   pickWa.href = wa(`Merhaba, sitenizde gördüğüm ${w.name.toLocaleLowerCase('tr')} ${p.name} hakkında bilgi ve fiyat almak istiyorum.`);
   pickWa.target = '_blank'; pickWa.rel = 'noopener';
+  if (window.renderPiece3d) window.renderPiece3d(state.piece, w);
 }
+window.pickState = state;
+window.pickWoods = WOODS;
 document.querySelectorAll('[data-piece]').forEach(b => b.addEventListener('click', () => {
   state.piece = b.dataset.piece;
   document.querySelectorAll('[data-piece]').forEach(x => x.setAttribute('aria-pressed', x === b));
@@ -603,6 +614,228 @@ document.querySelectorAll('.card button').forEach(btn => btn.addEventListener('c
   const io = new IntersectionObserver((es) => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), { rootMargin: '0px 0px -8% 0px' });
   els.forEach(e => io.observe(e));
 })();
+</script>
+
+<!-- 3D furniture for the picker. If Three.js cannot load, the SVG drawing above stays. -->
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+const host = document.getElementById('pick3d');
+const stage = host.parentElement;
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function init() {
+  let renderer;
+  try { renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true }); }
+  catch (e) { return; } // no WebGL: keep the drawing
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  host.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 50);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x6b5a4a, 2.2));
+  const sun = new THREE.DirectionalLight(0xfff4e6, 2.6);
+  sun.position.set(3, 5, 4);
+  scene.add(sun);
+  const fill = new THREE.DirectionalLight(0xffffff, 0.8);
+  fill.position.set(-4, 2, -2);
+  scene.add(fill);
+
+  // wood grain drawn from the chosen wood's three colours
+  const texCache = {};
+  function grain(w) {
+    const key = w.a + w.b + w.d;
+    if (texCache[key]) return texCache[key];
+    const c = document.createElement('canvas');
+    c.width = c.height = 512;
+    const g = c.getContext('2d');
+    g.fillStyle = w.a; g.fillRect(0, 0, 512, 512);
+    let s = 7;
+    const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+    for (let i = 0; i < 90; i++) {
+      const y0 = rnd() * 512, amp = 2 + rnd() * 10, freq = 0.004 + rnd() * 0.01, ph = rnd() * 6;
+      g.beginPath();
+      for (let x = 0; x <= 512; x += 8) g.lineTo(x, y0 + Math.sin(x * freq + ph) * amp);
+      g.strokeStyle = i % 3 ? w.b : w.d;
+      g.globalAlpha = i % 3 ? 0.35 : 0.22;
+      g.lineWidth = 1 + rnd() * (i % 3 ? 5 : 2);
+      g.stroke();
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    return (texCache[key] = t);
+  }
+
+  function mats(w) {
+    const map = grain(w);
+    return {
+      wood: new THREE.MeshStandardMaterial({ map, roughness: 0.55 }),
+      face: new THREE.MeshStandardMaterial({ map, color: 0xe6e0d8, roughness: 0.5 }),
+      dark: new THREE.MeshStandardMaterial({ color: w.d, roughness: 0.7 }),
+      metal: new THREE.MeshStandardMaterial({ color: 0x2a2420, roughness: 0.35, metalness: 0.6 }),
+    };
+  }
+
+  const box = (m, sx, sy, sz, x, y, z) => { const o = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), m); o.position.set(x, y, z); return o; };
+  const cyl = (m, rt, rb, h, x, y, z, seg = 48) => { const o = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), m); o.position.set(x, y, z); return o; };
+
+  const BUILD = {
+    masa(M) {
+      const g = new THREE.Group();
+      g.add(box(M.wood, 1.8, 0.05, 0.9, 0, 0.735, 0));
+      g.add(box(M.face, 1.58, 0.08, 0.035, 0, 0.67, 0.38), box(M.face, 1.58, 0.08, 0.035, 0, 0.67, -0.38));
+      g.add(box(M.face, 0.035, 0.08, 0.72, 0.8, 0.67, 0), box(M.face, 0.035, 0.08, 0.72, -0.8, 0.67, 0));
+      for (const x of [-0.82, 0.82]) for (const z of [-0.38, 0.38]) g.add(box(M.wood, 0.07, 0.71, 0.07, x, 0.355, z));
+      return g;
+    },
+    sandalye(M) {
+      const g = new THREE.Group();
+      for (const x of [-0.2, 0.2]) {
+        g.add(box(M.wood, 0.04, 0.45, 0.04, x, 0.225, 0.2));
+        g.add(box(M.wood, 0.04, 0.95, 0.04, x, 0.475, -0.2));
+      }
+      g.add(box(M.wood, 0.46, 0.04, 0.46, 0, 0.47, 0));
+      g.add(box(M.face, 0.4, 0.07, 0.025, 0, 0.72, -0.2), box(M.face, 0.4, 0.07, 0.025, 0, 0.87, -0.2));
+      g.add(box(M.face, 0.4, 0.025, 0.025, 0, 0.14, 0.2), box(M.face, 0.4, 0.025, 0.025, 0, 0.14, -0.2));
+      return g;
+    },
+    konsol(M) {
+      const g = new THREE.Group();
+      g.add(box(M.face, 1.6, 0.68, 0.44, 0, 0.5, 0));
+      g.add(box(M.wood, 1.66, 0.035, 0.48, 0, 0.857, 0));
+      for (const [i, x] of [-0.53, 0, 0.53].entries()) {
+        g.add(box(M.wood, 0.5, 0.6, 0.02, x, 0.5, 0.23));
+        const k = cyl(M.metal, 0.014, 0.014, 0.03, x + (i === 1 ? 0.2 : i === 0 ? 0.2 : -0.2), 0.5, 0.255, 20);
+        k.rotation.x = Math.PI / 2; g.add(k);
+      }
+      for (const x of [-0.74, 0.74]) for (const z of [-0.17, 0.17]) g.add(box(M.dark, 0.05, 0.16, 0.05, x, 0.08, z));
+      return g;
+    },
+    kitaplik(M) {
+      const g = new THREE.Group();
+      g.add(box(M.wood, 0.03, 2, 0.32, -0.435, 1, 0), box(M.wood, 0.03, 2, 0.32, 0.435, 1, 0));
+      g.add(box(M.wood, 0.9, 0.03, 0.32, 0, 1.985, 0), box(M.wood, 0.9, 0.06, 0.32, 0, 0.03, 0));
+      g.add(box(M.dark, 0.84, 1.94, 0.01, 0, 1, -0.155));
+      const shelves = [0.42, 0.82, 1.22, 1.62];
+      for (const y of shelves) g.add(box(M.face, 0.84, 0.025, 0.3, 0, y, 0));
+      const colors = [0x2b5a3a, 0xc4935c, 0x1d1612, 0xe3dfd8, 0x6b432b];
+      let n = 0;
+      for (const [si, y] of [0.06, ...shelves].entries()) {
+        if (si === 2) continue; // one open shelf
+        let x = -0.4;
+        const count = 4 + (si % 3);
+        for (let b = 0; b < count; b++) {
+          const w = 0.035 + ((n * 37) % 5) * 0.008, h = 0.22 + ((n * 53) % 4) * 0.03;
+          const m = new THREE.MeshStandardMaterial({ color: colors[n % colors.length], roughness: 0.8 });
+          g.add(box(m, w, h, 0.22, x + w / 2, y + 0.0125 + h / 2, 0.02));
+          x += w + 0.004; n++;
+        }
+      }
+      return g;
+    },
+    sehpa(M) {
+      const g = new THREE.Group();
+      g.add(cyl(M.wood, 0.45, 0.45, 0.04, 0, 0.42, 0, 64));
+      g.add(cyl(M.face, 0.3, 0.3, 0.025, 0, 0.14, 0, 64));
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        const leg = cyl(M.wood, 0.024, 0.018, 0.42, Math.cos(a) * 0.32, 0.2, Math.sin(a) * 0.32, 20);
+        leg.rotation.z = Math.cos(a) * 0.12; leg.rotation.x = -Math.sin(a) * 0.12;
+        g.add(leg);
+      }
+      return g;
+    },
+  };
+
+  const pivot = new THREE.Group();
+  scene.add(pivot);
+  let current = null, spin = -0.6, vel = 0, grow = 1;
+
+  function frame(obj) {
+    const b = new THREE.Box3().setFromObject(obj);
+    const size = b.getSize(new THREE.Vector3()), centre = b.getCenter(new THREE.Vector3());
+    obj.position.sub(new THREE.Vector3(centre.x, b.min.y, centre.z));
+    // fit the turning piece: its footprint diagonal and its height, with room to spare inside the disc
+    const R = Math.max(Math.hypot(size.x, size.z) / 2, size.y / 2);
+    const dist = (R / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2))) * 1.35;
+    const tilt = 0.32;
+    camera.position.set(0, size.y / 2 + dist * Math.sin(tilt), dist * Math.cos(tilt));
+    camera.lookAt(0, size.y * 0.45, 0);
+  }
+
+  window.renderPiece3d = (piece, w) => {
+    if (current) { pivot.remove(current); current.traverse(o => o.geometry && o.geometry.dispose()); }
+    current = BUILD[piece](mats(w));
+    pivot.add(current);
+    frame(current);
+    grow = reduce ? 1 : 0.86;
+    draw();
+  };
+
+  // size
+  function resize() {
+    const { width, height } = host.getBoundingClientRect();
+    if (!width || !height) return;
+    renderer.setSize(width, height, false);
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+    draw();
+  }
+  new ResizeObserver(resize).observe(host);
+
+  // drag to turn; vertical swipes still scroll the page (touch-action: pan-y)
+  let dragging = false, lastX = 0;
+  host.addEventListener('pointerdown', e => { dragging = true; lastX = e.clientX; host.setPointerCapture(e.pointerId); });
+  host.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    const dx = e.clientX - lastX; lastX = e.clientX;
+    spin += dx * 0.01; vel = dx * 0.0015; draw();
+  });
+  const stop = () => { dragging = false; };
+  host.addEventListener('pointerup', stop);
+  host.addEventListener('pointercancel', stop);
+
+  // render only while on screen
+  let visible = false, raf = 0;
+  new IntersectionObserver(es => { visible = es[0].isIntersecting; if (visible) loop(); }).observe(host);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) loop(); });
+
+  function draw() {
+    pivot.rotation.y = spin;
+    pivot.scale.setScalar(grow);
+    renderer.render(scene, camera);
+  }
+  function loop() {
+    cancelAnimationFrame(raf);
+    const tick = () => {
+      if (!visible || document.hidden) return;
+      if (!dragging) {
+        if (!reduce) spin += 0.0035;
+        spin += vel; vel *= 0.94;
+      }
+      grow += (1 - grow) * 0.12;
+      draw();
+      if (!reduce || Math.abs(vel) > 1e-4 || grow < 0.999 || dragging) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+  }
+
+  window.renderPiece3d(window.pickState.piece, window.pickWoods[window.pickState.wood]);
+  resize();
+  stage.classList.add('is-3d');
+  stage.closest('.pick').classList.add('has-3d');
+  host.removeAttribute('aria-hidden');
+  host.setAttribute('role', 'img');
+  host.setAttribute('aria-label', 'Seçilen mobilyanın döndürülebilir üç boyutlu modeli');
+  document.getElementById('obj').setAttribute('aria-hidden', 'true');
+}
+init();
 </script>
 </body>
 </html>
